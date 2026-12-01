@@ -1,0 +1,17 @@
+{
+  "name": "moe-counter-theme",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Moe-Counter 主题资源：从上游仓库拉取 assets/theme，动态构建 WebP 雪碧图与尺寸元数据",
+  "license": "MIT",
+  "scripts": {
+    "build": "node scripts/build.mjs --src .upstream/assets/theme --out public"
+  },
+  "devDependencies": {
+    "sharp": "^0.35.5"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

@@ -1,0 +1,81 @@
+name: Build theme assets
+
+# 触发方式：
+# - push：改动脚本 / 元数据后重建
+# - schedule：上游是第三方仓库，装不了 webhook，用定时轮询兜住更新
+# - workflow_dispatch：手动
+# - repository_dispatch：如果你把 Moe-Counter fork 到自己名下，可在那边 push 时派发
+#   （跨仓库触发必须由上游主动发事件，详见 README「触发」一节）
+on:
+  push:
+    branches: [main]
+  # schedule:
+  #   - cron: '23 4 * * *'
+  workflow_dispatch:
+  repository_dispatch:
+    types: [upstream-updated]
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Checkout Moe-Counter (assets/theme only)
+        uses: actions/checkout@v4
+        with:
+          repository: journey-ad/Moe-Counter
+          path: .upstream
+          fetch-depth: 1
+          sparse-checkout: assets/theme
+
+      - name: Read upstream commit
+        id: upstream
+        run: echo "commit=$(git -C .upstream rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install
+        run: npm ci --no-audit --no-fund
+
+      # 上游没变、脚本没变就直接复用上次产物，省掉一次 sharp 合成
+      - name: Restore previous build
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: public
+          key: theme-${{ steps.upstream.outputs.commit }}-${{ hashFiles('scripts/**', 'package-lock.json') }}
+
+      - name: Build assets
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: npm run build -- --source "journey-ad/Moe-Counter@${{ steps.upstream.outputs.commit }}"
+
+      - name: Upload pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: public
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
