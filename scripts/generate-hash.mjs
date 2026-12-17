@@ -1,8 +1,10 @@
 /**
- * Moe-Counter 主题资源的 SW 清单（`_hash`）生成器。
+ * Moe-Counter 主题资源的 SW 分片清单生成器。
  *
- * 行格式与 neonmz.github.io 的 Service Worker 一致：
- *   <path> <md5 前 8 位>[,pragma[,pragma...]]
+ * 先写子清单 `_hash.<n>`（每行 `<path> <md5 前 8 位>[,pragma[,pragma...]]`，每片最多
+ * MAX_ENTRIES_PER_MANIFEST 条），再写索引清单 `_hash`：只登记各子清单的
+ * `/mct/_hash.<n> <hash>,manifest=/mct/` 条目，由主站 SW 通过 manifest pragma
+ * 动态注册并合并（scope 限定在 `/mct/` 下，不影响主站其它路径的 manifestOnly 判定）。
  *
  * 设计要点：
  * - 所有路径统一带 `/mct/` 前缀（本仓库部署在主站的 `/mct/` 下），
@@ -23,10 +25,14 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 
-/** 清单文件名 */
+/** 清单索引文件名 */
 const MANIFEST_FILE = '_hash';
 /** 本仓库产物在主站的挂载路径（所有清单条目统一带此前缀） */
 const URL_BASE = '/mct';
+/** 子清单的 scope（manifest pragma 参数） */
+const MANIFEST_SCOPE = `${URL_BASE}/`;
+/** 单个子清单的最大条目数；超过后切分到 _hash.<n> */
+const MAX_ENTRIES_PER_MANIFEST = 500;
 /** 雪碧图文件名（build.mjs 同款，不带 group 标识） */
 const SPRITE_FILE = 'sprite.webp';
 
@@ -84,9 +90,9 @@ async function collectFiles(dir, prefix = '') {
 }
 
 /**
- * 生成清单。
+ * 生成分片清单（索引 `_hash` + 子清单 `_hash.<n>`）。
  * @param {string} outDir 产物目录（默认 public）
- * @returns {Promise<{ count: number, grouped: number }>} 统计
+ * @returns {Promise<{ count: number, grouped: number, manifests: number }>} 统计
  */
 export async function generateHash(outDir = 'public') {
   const files = await collectFiles(outDir);
@@ -111,15 +117,37 @@ export async function generateHash(outDir = 'public') {
     }),
   );
 
-  await fs.writeFile(path.join(outDir, MANIFEST_FILE), lines.join('\n'), 'utf8');
-  return { count: files.length, grouped };
+  // 清理上一次生成遗留的子清单（_hash.<n>）
+  for (const name of await fs.readdir(outDir)) {
+    if (/^_hash\.\d+$/.test(name)) {
+      await fs.rm(path.join(outDir, name), { force: true });
+    }
+  }
+
+  // 先写子清单，再写索引清单（_hash 只登记子清单的 hash + manifest pragma）
+  const chunks = [];
+  for (let i = 0; i < lines.length; i += MAX_ENTRIES_PER_MANIFEST) {
+    chunks.push(lines.slice(i, i + MAX_ENTRIES_PER_MANIFEST));
+  }
+  if (!chunks.length) chunks.push([]);
+
+  const indexLines = [];
+  for (let i = 0; i < chunks.length; i++) {
+    const name = `${MANIFEST_FILE}.${i}`;
+    const content = chunks[i].join('\n');
+    await fs.writeFile(path.join(outDir, name), content, 'utf8');
+    const hash = createHash('md5').update(content).digest('hex').slice(0, 8);
+    indexLines.push(`${URL_BASE}/${name} ${hash},manifest=${MANIFEST_SCOPE}`);
+  }
+  await fs.writeFile(path.join(outDir, MANIFEST_FILE), indexLines.join('\n'), 'utf8');
+  return { count: files.length, grouped, manifests: chunks.length };
 }
 
 async function main() {
   const options = parseArgs();
-  const { count, grouped } = await generateHash(options.out);
+  const { count, grouped, manifests } = await generateHash(options.out);
   console.log(
-    `完成：${URL_BASE}/_hash，${count} 个条目（${grouped} 个按主题分组）→ ${options.out}`,
+    `完成：${URL_BASE}/_hash 索引（${manifests} 个子清单），${count} 个条目（${grouped} 个按主题分组）→ ${options.out}`,
   );
 }
 
